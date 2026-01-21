@@ -1,0 +1,157 @@
+#!/bin/bash
+#
+# Script: GLR IMSI Log Extractor
+# Mô tả: Trích xuất log theo IMSI từ GLR history logs
+# Sử dụng: ./script.sh <IMSI> <YYYYMMDD>
+#
+
+# =============================================================================
+# CẤU HÌNH BẢO MẬT VÀ XỬ LÝ LỖI
+# =============================================================================
+set -eo pipefail  # Dừng ngay khi có lỗi hoặc pipe fail
+set -u            # Báo lỗi nếu dùng biến chưa định nghĩa
+
+# =============================================================================
+# CẤU HÌNH THAM SỐ
+# =============================================================================
+IMSI="${1:-}"
+DATE_ARG="${2:-}"
+LOG_DIR="/opt/Roamware/logs/glr/events/history"
+OUTPUT_FILE="/tmp/glr1-imsi.${IMSI}_${DATE_ARG}.txt"
+
+# =============================================================================
+# HÀM TIỆN ÍCH
+# =============================================================================
+
+# Hàm hiển thị hướng dẫn sử dụng
+usage() {
+    echo "Sử dụng: $0 <IMSI> <YYYYMMDD>"
+    echo ""
+    echo "Tham số:"
+    echo "  IMSI      - IMSI cần tìm (15 chữ số)"
+    echo "  YYYYMMDD  - Ngày cần trích xuất (VD: 20260121)"
+    echo ""
+    echo "Ví dụ:"
+    echo "  $0 452010123456789 20260121"
+}
+
+# Hàm validate IMSI format
+validate_imsi() {
+    local imsi="$1"
+    if ! [[ "$imsi" =~ ^[0-9]{14,15}$ ]]; then
+        echo "NOK (IMSI phải là 14-15 chữ số)"
+        return 1
+    fi
+    return 0
+}
+
+# Hàm validate date format
+validate_date() {
+    local date="$1"
+    if ! [[ "$date" =~ ^[0-9]{8}$ ]]; then
+        echo "NOK (Định dạng ngày phải là YYYYMMDD)"
+        return 1
+    fi
+    
+    # Kiểm tra ngày hợp lệ
+    local year="${date:0:4}"
+    local month="${date:4:2}"
+    local day="${date:6:2}"
+    
+    if ! date -d "${year}-${month}-${day}" &>/dev/null; then
+        echo "NOK (Ngày ${date} không hợp lệ)"
+        return 1
+    fi
+    return 0
+}
+
+# =============================================================================
+# BƯỚC 1: KIỂM TRA THAM SỐ ĐẦU VÀO
+# =============================================================================
+if [[ -z "$IMSI" || -z "$DATE_ARG" ]]; then
+    usage
+    echo "NOK (Thiếu tham số)"
+    exit 1
+fi
+
+# Validate IMSI format
+if ! validate_imsi "$IMSI"; then
+    exit 1
+fi
+
+# Validate date format
+if ! validate_date "$DATE_ARG"; then
+    exit 1
+fi
+
+# =============================================================================
+# BƯỚC 2: KIỂM TRA QUYỀN GHI FILE OUTPUT
+# =============================================================================
+OUTPUT_DIR=$(dirname "$OUTPUT_FILE")
+if [[ ! -w "$OUTPUT_DIR" ]]; then
+    echo "NOK (Không có quyền ghi vào ${OUTPUT_DIR})"
+    exit 1
+fi
+
+# Tạo file tạm để test quyền ghi
+if ! touch "$OUTPUT_FILE" 2>/dev/null; then
+    echo "NOK (Không thể tạo file ${OUTPUT_FILE})"
+    exit 1
+fi
+
+# =============================================================================
+# BƯỚC 3: KIỂM TRA NẾU ĐÃ CÓ KẾT QUẢ TỪ TRƯỚC
+# =============================================================================
+if [[ -s "$OUTPUT_FILE" ]]; then
+    COUNT=$(wc -l < "$OUTPUT_FILE")
+    echo "OK (${COUNT}) [cached]"
+    exit 0
+fi
+
+# =============================================================================
+# BƯỚC 4: KIỂM TRA THƯ MỤC LOG TỒN TẠI
+# =============================================================================
+if [[ ! -d "$LOG_DIR" ]]; then
+    echo "NOK (Thư mục log không tồn tại: ${LOG_DIR})"
+    rm -f "$OUTPUT_FILE"
+    exit 1
+fi
+
+# =============================================================================
+# BƯỚC 5: KIỂM TRA SỰ TỒN TẠI CỦA FILE NGUỒN
+# =============================================================================
+shopt -s nullglob
+SOURCE_CHECK=("${LOG_DIR}/glr1.${DATE_ARG}-"*)
+shopt -u nullglob
+
+if [[ ${#SOURCE_CHECK[@]} -eq 0 ]]; then
+    echo "NOK (Không thấy log ngày ${DATE_ARG})"
+    rm -f "$OUTPUT_FILE"
+    exit 1
+fi
+
+# =============================================================================
+# BƯỚC 6: TRÍCH XUẤT DỮ LIỆU TỪ LOG FILES
+# =============================================================================
+# Sử dụng find để tránh lỗi "argument list too long"
+# Tìm các file đúng dải giờ 00-23 và zgrep trực tiếp
+find "$LOG_DIR" -maxdepth 1 -type f \( \
+    -name "glr1.${DATE_ARG}-0[0-9]*" -o \
+    -name "glr1.${DATE_ARG}-1[0-9]*" -o \
+    -name "glr1.${DATE_ARG}-2[0-3]*" \
+\) -exec zgrep -h -- "$IMSI" {} + > "$OUTPUT_FILE" 2>/dev/null || true
+
+# =============================================================================
+# BƯỚC 7: KIỂM TRA VÀ BÁO CÁO KẾT QUẢ
+# =============================================================================
+if [[ -s "$OUTPUT_FILE" ]]; then
+    # Đếm số dòng và in kết quả
+    COUNT=$(wc -l < "$OUTPUT_FILE")
+    echo "OK (${COUNT})"
+    exit 0
+else
+    # Nếu không có dữ liệu, xóa file trống và báo 0
+    rm -f "$OUTPUT_FILE"
+    echo "OK (0)"
+    exit 0
+fi
